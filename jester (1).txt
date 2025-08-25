@@ -1,0 +1,1307 @@
+import asyncio
+import logging
+import json
+import os
+import random
+import re
+import string
+from datetime import datetime
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
+from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, filters, ContextTypes
+from telegram.error import TelegramError
+
+# Настройка логирования
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(levelname)s - %(message)s',
+    handlers=[
+        logging.FileHandler('/home/quinxw/jester_bot/bot_logs.log'),
+        logging.StreamHandler()
+    ]
+)
+logger = logging.getLogger(__name__)
+
+TOKEN = "8157912185:AAE7DtcdHXqIKFnJTIlgGoQzOBR8teUjhjg"  # Замени на свой токен
+LOG_CHAT_ID = "-1002506241282"
+
+BASE_DIR = "/home/quinxw/jester_bot"
+DATA_FILE = os.path.join(BASE_DIR, "user_data.json")
+DEALS_FILE = os.path.join(BASE_DIR, "deals.json")
+PHOTO_PATH = os.path.join(BASE_DIR, "image.jpg")
+ADMINS_FILE = os.path.join(BASE_DIR, "admins.json")
+
+# Создание директории и файлов, если их нет
+if not os.path.exists(BASE_DIR):
+    os.makedirs(BASE_DIR)
+if not os.path.exists(DATA_FILE):
+    with open(DATA_FILE, 'w') as f:
+        json.dump({}, f)
+if not os.path.exists(DEALS_FILE):
+    with open(DEALS_FILE, 'w') as f:
+        json.dump({}, f)
+if not os.path.exists(ADMINS_FILE):
+    with open(ADMINS_FILE, 'w') as f:
+        json.dump(["7858299982", "6987515906", "7436847757", "376284616"], f, indent=4)
+
+def load_user_data():
+    if os.path.exists(DATA_FILE):
+        try:
+            with open(DATA_FILE, 'r') as f:
+                return json.load(f)
+        except json.JSONDecodeError:
+            logger.error(f"Corrupted {DATA_FILE}, initializing empty data")
+            with open(DATA_FILE, 'w') as f:
+                json.dump({}, f)
+            return {}
+    with open(DATA_FILE, 'w') as f:
+        json.dump({}, f)
+    return {}
+
+def save_user_data(data):
+    with open(DATA_FILE, 'w') as f:
+        json.dump(data, f, indent=4)
+
+def load_deals():
+    if os.path.exists(DEALS_FILE):
+        try:
+            with open(DEALS_FILE, 'r') as f:
+                return json.load(f)
+        except json.JSONDecodeError:
+            logger.error(f"Corrupted {DEALS_FILE}, initializing empty data")
+            with open(DEALS_FILE, 'w') as f:
+                json.dump({}, f)
+            return {}
+    with open(DEALS_FILE, 'w') as f:
+        json.dump({}, f)
+    return {}
+
+def save_deals(data):
+    with open(DEALS_FILE, 'w') as f:
+        json.dump(data, f, indent=4)
+
+def load_admin_ids():
+    if os.path.exists(ADMINS_FILE):
+        try:
+            with open(ADMINS_FILE, 'r') as f:
+                return json.load(f)
+        except json.JSONDecodeError:
+            logger.error(f"Corrupted {ADMINS_FILE}, initializing default admins")
+            with open(ADMINS_FILE, 'w') as f:
+                json.dump(["7858299982", "6987515906", "7436847757", "376284616"], f, indent=4)
+            return ["7858299982", "6987515906", "7436847757", "376284616"]
+    return ["7858299982", "6987515906", "7436847757", "376284616"]
+
+def save_admin_ids(admin_ids):
+    with open(ADMINS_FILE, 'w') as f:
+        json.dump(list(admin_ids), f, indent=4)
+
+def load_banned_ids():
+    return {"1657850312", "1715239628"}
+
+def save_banned_ids(banned_ids):
+    global BANNED_IDS
+    BANNED_IDS = banned_ids
+
+def validate_ton_wallet(address: str) -> bool:
+    return bool(re.match(r"^(EQ|UQ)[A-Za-z0-9_-]{46}$", address))
+
+def validate_card_number(card: str) -> bool:
+    cleaned_card = card.replace(" ", "")
+    return bool(re.match(r"^\d{16}$", cleaned_card))
+
+def validate_amount(amount: str) -> bool:
+    try:
+        return float(amount) > 0
+    except ValueError:
+        return False
+
+def check_requisites(user_data, user_id, language, payment_method):
+    ton_wallet = user_data[user_id].get('ton_wallet', 'Не указан' if language == "ru" else "Not specified")
+    card = user_data[user_id].get('card', 'Не указаны' if language == "ru" else "Not specified")
+    default_ton = 'Не указан' if language == "ru" else 'Not specified'
+    default_card = 'Не указаны' if language == "ru" else 'Not specified'
+    
+    if payment_method == "ton":
+        return ton_wallet != default_ton and validate_ton_wallet(ton_wallet)
+    elif payment_method == "card":
+        return card != default_card and validate_card_number(card)
+    elif payment_method == "stars":
+        return True
+    return False
+
+def generate_referral_link(user_id):
+    random_id = random.randint(100000, 999999)
+    return f"https://t.me/FrozenGiftBot?start=ref-{user_id}-{random_id}"
+
+def generate_deal_id():
+    characters = string.ascii_lowercase + string.digits
+    return ''.join(random.choice(characters) for _ in range(7))
+
+# Тексты для разных языков
+TEXTS = {
+    "ru": {
+        "start": (
+            "Добро пожаловать в FrozenGiftBot - надежный P2P-гарант 🎉\n\n"
+            "**💼 Покупайте и продавайте всё, что угодно – безопасно!**\n\n"
+            "От Telegram-подарков в NFT до токенов и платы - сделки проходят легко и без риска.\n\n"
+            "🔹 Удобное управление кошельками\n"
+            "🔹 Реферальная система\n"
+            "🔹 Безопасные сделки с гарантией\n\n"
+            "Выберите нужный раздел ниже:"
+        ),
+        "user_profile": "Профиль: @{username} (ID: {user_id})\nСделки: {successful_deals}\nЛайки: {likes} | Дизлайки: {dislikes}\nОцените:",
+        "referral_info": "Ваша реферальная ссылка: {referral_link}\nПриглашайте друзей и получайте бонусы!",
+        "wallet": "Ваши кошельки:\n💎 TON: {ton_wallet}\n💳 Карта: {card}",
+        "ton_wallet": "TON-кошелек: {ton_wallet}\n🔄 Изменить",
+        "card": "Карта: {card}\n🔄 Изменить",
+        "ton_prompt": "Введите ваш TON-кошелек (начинается с EQ или UQ, 48 символов):",
+        "card_prompt": "Введите номер карты (16 цифр):",
+        "ton_saved": "TON-кошелек сохранен: {ton_wallet}",
+        "card_saved": "Карта сохранена: {card}",
+        "ton_invalid": "Некорректный TON-адрес. Введите корректный адрес.",
+        "card_invalid": "Некорректный номер карты. Введите 16 цифр.",
+        "select_action": "Выберите действие в меню.",
+        "create_deal": "Выберите метод оплаты для сделки:",
+        "card_deal": "Введите сумму сделки (например, 100.5 {currency_amount}):",
+        "ton_deal": "Введите сумму сделки (например, 100.5 {currency_amount}):",
+        "stars_deal": "Введите сумму сделки (например, 100.5 {currency_amount}):",
+        "change_currency": "Выберите валюту для сделки:",
+        "no_requisites": "Сначала укажите корректные реквизиты в разделе «Кошелек».",
+        "deal_amount_confirmed": "Сумма {amount} {currency} для сделки на карту.\nОпишите ваше предложение (например, «NFT-подарок Telegram»):",
+        "deal_amount_confirmed_ton": "Сумма {amount} {currency} для сделки на TON.\nОпишите ваше предложение (например, «NFT-подарок Telegram»):",
+        "deal_amount_confirmed_stars": "Сумма {amount} {currency} для сделки в Stars.\nОпишите ваше предложение (например, «NFT-подарок Telegram»):",
+        "deal_created": (
+            "✅ Сделка создана!\n"
+            "💰 Сумма: {amount} {currency}\n"
+            "📝 Описание: {description}\n"
+            "🆔 ID сделки: {deal_id}\n"
+            "🔗 Ссылка: {deal_link}\n"
+            "Поделитесь ссылкой с покупателем."
+        ),
+        "deal_info_buyer_ton": (
+            "📄 Сделка #{deal_id}\n"
+            "👤 Продавец: @{seller_username}\n"
+            "🛒 Покупка: {description}\n"
+            "💎 TON-кошелек продавца: {ton_wallet}\n"
+            "💰 Сумма: {amount} {currency}\n"
+            "📋 Мемо: #{deal_id}\n"
+            "✅ Сделки продавца: {successful_deals}"
+        ),
+        "deal_info_buyer_card": (
+            "📄 Сделка #{deal_id}\n"
+            "👤 Продавец: @{seller_username}\n"
+            "🛒 Покупка: {description}\n"
+            "💳 Карта продавца: {card}\n"
+            "💰 Сумма: {amount} {currency}\n"
+            "📋 Комментарий: #{deal_id}\n"
+            "✅ Сделки продавца: {successful_deals}"
+        ),
+        "deal_info_buyer_stars": (
+            "📄 Сделка #{deal_id}\n"
+            "👤 Продавец: @{seller_username}\n"
+            "🛒 Покупка: {description}\n"
+            "⭐ Оплата в Stars: {amount} {currency}\n"
+            "📋 Комментарий: #{deal_id}\n"
+            "✅ Сделки продавца: {successful_deals}"
+        ),
+        "deal_confirmed_buyer": (
+            "✅ Оплата по сделке #{deal_id} подтверждена.\n"
+            "👤 Продавец: @{seller_username}\n"
+            "🛒 Покупка: {description} за {amount} {currency}"
+        ),
+        "deal_confirmed_seller": (
+            "✅ Оплата по сделке #{deal_id} подтверждена.\n"
+            "👤 Покупатель: @{buyer_username}\n"
+            "💰 Сумма: {amount} {currency}\n"
+            "📝 Описание: {description}"
+        ),
+        "deal_goods_sent_buyer": (
+            "📦 Продавец подтвердил отправку по сделке #{deal_id}.\n"
+            "Пожалуйста, подтвердите получение товара."
+        ),
+        "deal_completed": (
+            "🎉 Сделка #{deal_id} завершена!\n"
+            "👤 Покупатель: @{buyer_username}\n"
+            "👤 Продавец: @{seller_username}\n"
+            "🕒 Время: {time}"
+        ),
+        "deal_not_found": "Сделка не найдена или недоступна.",
+        "change_language": "Выберите язык:",
+        "support_request": "Опишите вашу проблему, и мы поможем:",
+        "new_support_message": (
+            "📩 Новое сообщение в поддержку!\n"
+            "👤 Пользователь: @{username} (ID: {user_id})\n"
+            "📝 Описание: {description}"
+        ),
+        "support_reply": "✅ Ответ отправлен пользователю ID {user_id}.",
+        "add_admin_success": "✅ Админ с ID {user_id} успешно добавлен.",
+        "add_admin_error": "❌ Ошибка: ID некорректен или уже админ.",
+        "remove_admin_success": "✅ Админ с ID {user_id} успешно удален.",
+        "remove_admin_error": "❌ Ошибка: ID некорректен или не админ.",
+        "buy_success": "✅ Оплата по сделке {deal_id} подтверждена.",
+        "buy_error": "❌ Сделка не найдена или нет прав.",
+        "button_wallet": "💰 Кошелек",
+        "button_create_deal": "📝 Создать сделку",
+        "button_referral": "🔗 Реф. ссылка",
+        "button_language": "🌐 Сменить язык",
+        "button_support": "📞 Поддержка",
+        "button_ton_wallet": "💎 TON-кошелек",
+        "button_card": "💳 Карта",
+        "button_stars": "⭐ Stars",
+        "button_change_currency": "🔄 Сменить валюту",
+        "button_back_to_menu": "⬅️ Вернуться в меню",
+        "button_confirm_payment": "✅ Подтвердить оплату",
+        "button_exit_deal": "🚪 Выйти из сделки",
+        "button_sent_goods": "📦 Отправил товар",
+        "button_support_text": "📞 Связаться с поддержкой",
+        "button_confirm_receipt": "✅ Подтвердить получение",
+        "button_sos_support": "🚨 Тех. поддержка",
+        "button_reply": "💬 Ответить",
+        "button_russian": "🇷🇺 Русский",
+        "button_english": "🇬🇧 English",
+        "currency_rub": "RUB",
+        "currency_uah": "UAH",
+        "currency_kzt": "KZT",
+        "currency_byn": "BYN",
+        "currency_usd": "USD",
+        "currency_kgs": "KGS",
+        "currency_azn": "AZN",
+        "currency_ton": "TON",
+        "currency_stars": "Stars",
+        "button_like": "👍 Лайк",
+        "button_dislike": "👎 Дизлайк",
+        "block_success": "✅ Пользователь с ID {user_id} заблокирован.",
+        "block_error": "❌ Ошибка: ID некорректен или уже заблокирован.",
+        "unblock_success": "✅ Пользователь с ID {user_id} разблокирован.",
+        "unblock_error": "❌ Ошибка: ID некорректен или не заблокирован.",
+        "admin_panel": "⚙️ Админ-панель:",
+        "view_users": "📋 Список пользователей:\n"
+    },
+    "en": {
+        "start": (
+            "Welcome to FrozenGiftBot - a reliable P2P guarantor 🎉\n\n"
+            "**💼 Buy and sell anything – safely!**\n\n"
+            "From Telegram NFT gifts to tokens and payments - transactions are easy and risk-free.\n\n"
+            "🔹 Convenient wallet management\n"
+            "🔹 Referral system\n"
+            "🔹 Secure transactions with a guarantee\n\n"
+            "Select a section below:"
+        ),
+        "user_profile": "Profile: @{username} (ID: {user_id})\nDeals: {successful_deals}\nLikes: {likes} | Dislikes: {dislikes}\nRate:",
+        "referral_info": "Your referral link: {referral_link}\nInvite friends and get bonuses!",
+        "wallet": "Your wallets:\n💎 TON: {ton_wallet}\n💳 Card: {card}",
+        "ton_wallet": "TON wallet: {ton_wallet}\n🔄 Change",
+        "card": "Card: {card}\n🔄 Change",
+        "ton_prompt": "Enter your TON wallet (starts with EQ or UQ, 48 characters):",
+        "card_prompt": "Enter card number (16 digits):",
+        "ton_saved": "TON wallet saved: {ton_wallet}",
+        "card_saved": "Card saved: {card}",
+        "ton_invalid": "Invalid TON address. Enter a valid address.",
+        "card_invalid": "Invalid card number. Enter 16 digits.",
+        "select_action": "Select an action from the menu.",
+        "create_deal": "Choose payment method for the deal:",
+        "card_deal": "Enter deal amount (e.g., 100.5 {currency_amount}):",
+        "ton_deal": "Enter deal amount (e.g., 100.5 {currency_amount}):",
+        "stars_deal": "Enter deal amount (e.g., 100.5 {currency_amount}):",
+        "change_currency": "Choose currency for the deal:",
+        "no_requisites": "First, specify correct details in the «Wallet» section.",
+        "deal_amount_confirmed": "Amount {amount} {currency} for card deal.\nDescribe your offer (e.g., «Telegram NFT gift»):",
+        "deal_amount_confirmed_ton": "Amount {amount} {currency} for TON deal.\nDescribe your offer (e.g., «Telegram NFT gift»):",
+        "deal_amount_confirmed_stars": "Amount {amount} {currency} for Stars deal.\nDescribe your offer (e.g., «Telegram NFT gift»):",
+        "deal_created": (
+            "✅ Deal created!\n"
+            "💰 Amount: {amount} {currency}\n"
+            "📝 Description: {description}\n"
+            "🆔 Deal ID: {deal_id}\n"
+            "🔗 Link: {deal_link}\n"
+            "Share the link with the buyer."
+        ),
+        "deal_info_buyer_ton": (
+            "📄 Deal #{deal_id}\n"
+            "👤 Seller: @{seller_username}\n"
+            "🛒 Buying: {description}\n"
+            "💎 Seller TON wallet: {ton_wallet}\n"
+            "💰 Amount: {amount} {currency}\n"
+            "📋 Memo: #{deal_id}\n"
+            "✅ Seller deals: {successful_deals}"
+        ),
+        "deal_info_buyer_card": (
+            "📄 Deal #{deal_id}\n"
+            "👤 Seller: @{seller_username}\n"
+            "🛒 Buying: {description}\n"
+            "💳 Seller card: {card}\n"
+            "💰 Amount: {amount} {currency}\n"
+            "📋 Comment: #{deal_id}\n"
+            "✅ Seller deals: {successful_deals}"
+        ),
+        "deal_info_buyer_stars": (
+            "📄 Deal #{deal_id}\n"
+            "👤 Seller: @{seller_username}\n"
+            "🛒 Buying: {description}\n"
+            "⭐ Pay in Stars: {amount} {currency}\n"
+            "📋 Comment: #{deal_id}\n"
+            "✅ Seller deals: {successful_deals}"
+        ),
+        "deal_confirmed_buyer": (
+            "✅ Payment for deal #{deal_id} confirmed.\n"
+            "👤 Seller: @{seller_username}\n"
+            "🛒 Bought: {description} for {amount} {currency}"
+        ),
+        "deal_confirmed_seller": (
+            "✅ Payment for deal #{deal_id} confirmed.\n"
+            "👤 Buyer: @{buyer_username}\n"
+            "💰 Amount: {amount} {currency}\n"
+            "📝 Description: {description}"
+        ),
+        "deal_goods_sent_buyer": (
+            "📦 Seller confirmed sending for deal #{deal_id}.\n"
+            "Please confirm receipt of the goods."
+        ),
+        "deal_completed": (
+            "🎉 Deal #{deal_id} completed!\n"
+            "👤 Buyer: @{buyer_username}\n"
+            "👤 Seller: @{seller_username}\n"
+            "🕒 Time: {time}"
+        ),
+        "deal_not_found": "Deal not found or unavailable.",
+        "change_language": "Select language:",
+        "support_request": "Describe your issue, and we will help:",
+        "new_support_message": (
+            "📩 New support message!\n"
+            "👤 User: @{username} (ID: {user_id})\n"
+            "📝 Description: {description}"
+        ),
+        "support_reply": "✅ Reply sent to user ID {user_id}.",
+        "add_admin_success": "✅ Admin with ID {user_id} successfully added.",
+        "add_admin_error": "❌ Error: ID is invalid or already an admin.",
+        "remove_admin_success": "✅ Admin with ID {user_id} successfully removed.",
+        "remove_admin_error": "❌ Error: ID is invalid or not an admin.",
+        "buy_success": "✅ Payment for deal {deal_id} confirmed.",
+        "buy_error": "❌ Deal not found or no rights.",
+        "button_wallet": "💰 Wallet",
+        "button_create_deal": "📝 Create deal",
+        "button_referral": "🔗 Referral link",
+        "button_language": "🌐 Change language",
+        "button_support": "📞 Support",
+        "button_ton_wallet": "💎 TON wallet",
+        "button_card": "💳 Card",
+        "button_stars": "⭐ Stars",
+        "button_change_currency": "🔄 Change currency",
+        "button_back_to_menu": "⬅️ Back to menu",
+        "button_confirm_payment": "✅ Confirm payment",
+        "button_exit_deal": "🚪 Exit deal",
+        "button_sent_goods": "📦 Sent goods",
+        "button_support_text": "📞 Contact support",
+        "button_confirm_receipt": "✅ Confirm receipt",
+        "button_sos_support": "🚨 Tech support",
+        "button_reply": "💬 Reply",
+        "button_russian": "🇷🇺 Русский",
+        "button_english": "🇬🇧 English",
+        "currency_rub": "RUB",
+        "currency_uah": "UAH",
+        "currency_kzt": "KZT",
+        "currency_byn": "BYN",
+        "currency_usd": "USD",
+        "currency_kgs": "KGS",
+        "currency_azn": "AZN",
+        "currency_ton": "TON",
+        "currency_stars": "Stars",
+        "button_like": "👍 Like",
+        "button_dislike": "👎 Dislike",
+        "block_success": "✅ User with ID {user_id} blocked.",
+        "block_error": "❌ Error: ID is invalid or already blocked.",
+        "unblock_success": "✅ User with ID {user_id} unblocked.",
+        "unblock_error": "❌ Error: ID is invalid or not blocked.",
+        "admin_panel": "⚙️ Admin panel:",
+        "view_users": "📋 User list:\n"
+    }
+}
+
+ADMIN_IDS = set(load_admin_ids())
+BANNED_IDS = load_banned_ids()
+
+async def send_main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE, query=None):
+    user_id = str(update.effective_user.id)
+    user_data = load_user_data()
+    language = user_data.get(user_id, {}).get("language", "ru")
+    message_text = TEXTS[language]["start"].replace("JESTER OTC", "FrozenGiftBot")
+    referral_link = user_data.get(user_id, {}).get("referral_link", generate_referral_link(user_id))
+    referral_text = TEXTS[language]["referral_info"].format(referral_link=referral_link)
+    keyboard = [
+        [InlineKeyboardButton(TEXTS[language]["button_wallet"], callback_data="wallet")],
+        [InlineKeyboardButton(TEXTS[language]["button_create_deal"], callback_data="create_deal")],
+        [InlineKeyboardButton(TEXTS[language]["button_referral"], callback_data="referral")],
+        [InlineKeyboardButton(TEXTS[language]["button_language"], callback_data="language")],
+        [InlineKeyboardButton(TEXTS[language]["button_support"], callback_data="support")],
+        [InlineKeyboardButton("Инструкция" if language == "ru" else "Guide", url="https://telegra.ph/Gajd-po-ispolzovaniyu-FrozenGiftBot-06-23")]
+    ]
+    reply_markup = InlineKeyboardMarkup(keyboard)
+
+    try:
+        if query:
+            with open(PHOTO_PATH, 'rb') as photo:
+                await query.message.edit_media(
+                    media=InputMediaPhoto(photo, caption=f"{message_text}\n\n{referral_text}"),
+                    reply_markup=reply_markup
+                )
+        else:
+            with open(PHOTO_PATH, 'rb') as photo:
+                await update.message.reply_photo(
+                    photo=photo,
+                    caption=f"{message_text}\n\n{referral_text}",
+                    reply_markup=reply_markup
+                )
+    except TelegramError as e:
+        logger.error(f"Error sending main menu: {e}")
+        await update.message.reply_text(f"{message_text}\n\n{referral_text}", reply_markup=reply_markup)
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user_id = str(update.effective_user.id)
+    if user_id in BANNED_IDS:
+        return
+    user_data = load_user_data()
+    deals = load_deals()
+    if user_id not in user_data:
+        user_data[user_id] = {
+            "ton_wallet": "Не указан" if language == "ru" else "Not specified",
+            "card": "Не указаны" if language == "ru" else "Not specified",
+            "language": "ru",
+            "currency": "TON",
+            "successful_deals": 0,
+            "username": update.effective_user.username or f"user{user_id}",
+            "likes": 0,
+            "dislikes": 0,
+            "referral_link": generate_referral_link(user_id)
+        }
+        save_user_data(user_data)
+    language = user_data[user_id].get("language", "ru")
+
+    if context.args and len(context.args) >= 1:
+        arg = context.args[0]
+        if arg.startswith("ref-"):
+            ref_user_id = arg.split("-")[1]
+            if ref_user_id != user_id and ref_user_id in user_data:
+                user_data[ref_user_id]["referred_count"] = user_data[ref_user_id].get("referred_count", 0) + 1
+                save_user_data(user_data)
+        elif arg.startswith("deal-"):
+            deal_id = arg.split("-", 1)[1]
+            if deal_id in deals and deals[deal_id].get('status') == "created":
+                deal = deals[deal_id]
+                seller_id = deal['seller_id']
+                if seller_id == user_id:
+                    await update.message.reply_text(TEXTS[language]["deal_not_found"])
+                    return
+                seller_username = user_data[seller_id].get("username", f"user{seller_id}")
+                successful_deals = user_data[seller_id].get("successful_deals", 0)
+                if deal['payment_method'] == "ton":
+                    deal_text = TEXTS[language]["deal_info_buyer_ton"].format(
+                        deal_id=deal_id,
+                        seller_username=seller_username,
+                        description=deal['description'],
+                        ton_wallet=user_data[seller_id].get("ton_wallet", "Не указан"),
+                        amount=deal['amount'],
+                        currency=deal['currency'],
+                        successful_deals=successful_deals
+                    )
+                elif deal['payment_method'] == "card":
+                    deal_text = TEXTS[language]["deal_info_buyer_card"].format(
+                        deal_id=deal_id,
+                        seller_username=seller_username,
+                        description=deal['description'],
+                        card=user_data[seller_id].get("card", "Не указаны"),
+                        amount=deal['amount'],
+                        currency=deal['currency'],
+                        successful_deals=successful_deals
+                    )
+                else:
+                    deal_text = TEXTS[language]["deal_info_buyer_stars"].format(
+                        deal_id=deal_id,
+                        seller_username=seller_username,
+                        description=deal['description'],
+                        amount=deal['amount'],
+                        currency=deal['currency'],
+                        successful_deals=successful_deals
+                    )
+                keyboard = [
+                    [InlineKeyboardButton(TEXTS[language]["button_confirm_payment"], callback_data="confirm_payment" if user_id in ADMIN_IDS else "loading")],
+                    [InlineKeyboardButton(TEXTS[language]["button_exit_deal"], callback_data="exit_deal")]
+                ]
+                reply_markup = InlineKeyboardMarkup(keyboard)
+                context.user_data['current_deal_id'] = deal_id
+                await update.message.reply_text(deal_text, reply_markup=reply_markup)
+                return
+        elif arg.isdigit():
+            target_id = arg
+            if target_id in user_data:
+                target_username = user_data[target_id].get("username", f"user{target_id}")
+                successful_deals = user_data[target_id].get("successful_deals", 0)
+                likes = user_data[target_id].get("likes", 0)
+                dislikes = user_data[target_id].get("dislikes", 0)
+                profile_text = TEXTS[language]["user_profile"].format(
+                    username=target_username, user_id=target_id,
+                    successful_deals=successful_deals, likes=likes, dislikes=dislikes
+                )
+                keyboard = [
+                    [InlineKeyboardButton(TEXTS[language]["button_like"], callback_data=f"like_{target_id}")],
+                    [InlineKeyboardButton(TEXTS[language]["button_dislike"], callback_data=f"dislike_{target_id}")]
+                ]
+                reply_markup = InlineKeyboardMarkup(keyboard)
+                await update.message.reply_text(profile_text, reply_markup=reply_markup)
+                return
+
+    await send_main_menu(update, context)
+
+async def admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user_id = str(update.effective_user.id)
+    if user_id not in ADMIN_IDS:
+        await update.message.reply_text("No admin rights.")
+        return
+    user_data = load_user_data()
+    language = user_data.get(user_id, {}).get("language", "ru")
+    keyboard = [
+        [InlineKeyboardButton("Add admin", callback_data="add_admin")],
+        [InlineKeyboardButton("Remove admin", callback_data="remove_admin")],
+        [InlineKeyboardButton("Block", callback_data="block")],
+        [InlineKeyboardButton("Unblock", callback_data="unblock")],
+        [InlineKeyboardButton("View users", callback_data="view_users")],
+        [InlineKeyboardButton("Confirm payments", callback_data="confirm_payments")],
+        [InlineKeyboardButton(TEXTS[language]["button_back_to_menu"], callback_data="back_to_menu")]
+    ]
+    reply_markup = InlineKeyboardMarkup(keyboard)
+    await update.message.reply_text(TEXTS[language]["admin_panel"], reply_markup=reply_markup)
+
+async def button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user_id = str(update.effective_user.id)
+    if user_id in BANNED_IDS:
+        return
+    username = update.effective_user.username or f"user{user_id}"
+    query = update.callback_query
+    await query.answer()
+    user_data = load_user_data()
+    deals = load_deals()
+    if user_id not in user_data:
+        user_data[user_id] = {
+            "ton_wallet": "Не указан" if language == "ru" else "Not specified",
+            "card": "Не указаны" if language == "ru" else "Not specified",
+            "language": "ru",
+            "currency": "TON",
+            "successful_deals": 0,
+            "username": username,
+            "likes": 0,
+            "dislikes": 0,
+            "referral_link": generate_referral_link(user_id)
+        }
+    language = user_data[user_id].get("language", "ru")
+
+    if query.data == "wallet":
+        logger.info(f"User @{username} (ID: {user_id}) pressed wallet")
+        ton_wallet = user_data[user_id].get('ton_wallet', 'Не указан' if language == "ru" else "Not specified")
+        card = user_data[user_id].get('card', 'Не указаны' if language == "ru" else "Not specified")
+        wallet_text = TEXTS[language]["wallet"].format(ton_wallet=ton_wallet, card=card)
+        wallet_keyboard = [
+            [InlineKeyboardButton(TEXTS[language]["button_ton_wallet"], callback_data="ton_wallet")],
+            [InlineKeyboardButton(TEXTS[language]["button_card"], callback_data="card")],
+            [InlineKeyboardButton(TEXTS[language]["button_back_to_menu"], callback_data="back_to_menu")]
+        ]
+        wallet_reply_markup = InlineKeyboardMarkup(wallet_keyboard)
+        try:
+            await query.message.edit_text(wallet_text, reply_markup=wallet_reply_markup)
+        except TelegramError as e:
+            logger.error(f"Failed to edit wallet message: {e}")
+            await query.message.reply_text(wallet_text, reply_markup=wallet_reply_markup)
+    elif query.data == "ton_wallet":
+        logger.info(f"User @{username} (ID: {user_id}) pressed TON wallet")
+        ton_text = TEXTS[language]["ton_prompt"]
+        back_keyboard = [[InlineKeyboardButton(TEXTS[language]["button_back_to_menu"], callback_data="back_to_menu")]]
+        back_reply_markup = InlineKeyboardMarkup(back_keyboard)
+        context.user_data['awaiting'] = "ton_wallet"
+        try:
+            await query.message.edit_text(ton_text, reply_markup=back_reply_markup)
+        except TelegramError as e:
+            logger.error(f"Failed to edit ton wallet message: {e}")
+            await query.message.reply_text(ton_text, reply_markup=back_reply_markup)
+    elif query.data == "card":
+        logger.info(f"User @{username} (ID: {user_id}) pressed card")
+        card_text = TEXTS[language]["card_prompt"]
+        back_keyboard = [[InlineKeyboardButton(TEXTS[language]["button_back_to_menu"], callback_data="back_to_menu")]]
+        back_reply_markup = InlineKeyboardMarkup(back_keyboard)
+        context.user_data['awaiting'] = "card"
+        try:
+            await query.message.edit_text(card_text, reply_markup=back_reply_markup)
+        except TelegramError as e:
+            logger.error(f"Failed to edit card message: {e}")
+            await query.message.reply_text(card_text, reply_markup=back_reply_markup)
+    elif query.data == "create_deal":
+        logger.info(f"User @{username} (ID: {user_id}) pressed create deal")
+        log_message = f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] User @{username} (ID: {user_id}) pressed create deal"
+        try:
+            await context.bot.send_message(chat_id=LOG_CHAT_ID, text=log_message)
+        except TelegramError as e:
+            logger.error(f"Failed to send log to channel {LOG_CHAT_ID}: {e}")
+        deal_text = TEXTS[language]["create_deal"]
+        deal_keyboard = [
+            [InlineKeyboardButton(TEXTS[language]["button_ton_wallet"], callback_data="deal_ton")],
+            [InlineKeyboardButton(TEXTS[language]["button_card"], callback_data="deal_card")],
+            [InlineKeyboardButton(TEXTS[language]["button_stars"], callback_data="deal_stars")],
+            [InlineKeyboardButton(TEXTS[language]["button_back_to_menu"], callback_data="back_to_menu")]
+        ]
+        deal_reply_markup = InlineKeyboardMarkup(deal_keyboard)
+        try:
+            await query.message.edit_text(deal_text, reply_markup=deal_reply_markup)
+        except TelegramError as e:
+            logger.error(f"Failed to edit create deal message: {e}")
+            await query.message.reply_text(deal_text, reply_markup=deal_reply_markup)
+    elif query.data == "deal_ton":
+        logger.info(f"User @{username} (ID: {user_id}) pressed deal TON")
+        if not check_requisites(user_data, user_id, language, "ton"):
+            try:
+                await query.message.edit_text(TEXTS[language]["no_requisites"])
+            except TelegramError as e:
+                logger.error(f"Failed to edit no requisites message: {e}")
+                await query.message.reply_text(TEXTS[language]["no_requisites"])
+            return
+        currency = user_data[user_id].get("currency", "TON")
+        ton_deal_text = TEXTS[language]["ton_deal"].format(currency_amount=currency)
+        ton_deal_keyboard = [
+            [InlineKeyboardButton(TEXTS[language]["button_change_currency"], callback_data="change_currency")],
+            [InlineKeyboardButton(TEXTS[language]["button_back_to_menu"], callback_data="back_to_menu")]
+        ]
+        ton_deal_reply_markup = InlineKeyboardMarkup(ton_deal_keyboard)
+        context.user_data['awaiting_amount'] = "ton_deal"
+        try:
+            await query.message.edit_text(ton_deal_text, reply_markup=ton_deal_reply_markup)
+        except TelegramError as e:
+            logger.error(f"Failed to edit ton deal message: {e}")
+            await query.message.reply_text(ton_deal_text, reply_markup=ton_deal_reply_markup)
+    elif query.data == "deal_card":
+        logger.info(f"User @{username} (ID: {user_id}) pressed deal card")
+        if not check_requisites(user_data, user_id, language, "card"):
+            try:
+                await query.message.edit_text(TEXTS[language]["no_requisites"])
+            except TelegramError as e:
+                logger.error(f"Failed to edit no requisites message: {e}")
+                await query.message.reply_text(TEXTS[language]["no_requisites"])
+            return
+        currency = user_data[user_id].get("currency", "TON")
+        card_deal_text = TEXTS[language]["card_deal"].format(currency_amount=currency)
+        card_deal_keyboard = [
+            [InlineKeyboardButton(TEXTS[language]["button_change_currency"], callback_data="change_currency")],
+            [InlineKeyboardButton(TEXTS[language]["button_back_to_menu"], callback_data="back_to_menu")]
+        ]
+        card_deal_reply_markup = InlineKeyboardMarkup(card_deal_keyboard)
+        context.user_data['awaiting_amount'] = "card_deal"
+        try:
+            await query.message.edit_text(card_deal_text, reply_markup=card_deal_reply_markup)
+        except TelegramError as e:
+            logger.error(f"Failed to edit card deal message: {e}")
+            await query.message.reply_text(card_deal_text, reply_markup=card_deal_reply_markup)
+    elif query.data == "deal_stars":
+        logger.info(f"User @{username} (ID: {user_id}) pressed deal stars")
+        user_data[user_id]["currency"] = "Stars"
+        save_user_data(user_data)
+        if not check_requisites(user_data, user_id, language, "stars"):
+            try:
+                await query.message.edit_text(TEXTS[language]["no_requisites"])
+            except TelegramError as e:
+                logger.error(f"Failed to edit no requisites message: {e}")
+                await query.message.reply_text(TEXTS[language]["no_requisites"])
+            return
+        stars_deal_text = TEXTS[language]["stars_deal"].format(currency_amount="Stars")
+        stars_deal_keyboard = [
+            [InlineKeyboardButton(TEXTS[language]["button_change_currency"], callback_data="change_currency")],
+            [InlineKeyboardButton(TEXTS[language]["button_back_to_menu"], callback_data="back_to_menu")]
+        ]
+        stars_deal_reply_markup = InlineKeyboardMarkup(stars_deal_keyboard)
+        context.user_data['awaiting_amount'] = "stars_deal"
+        try:
+            await query.message.edit_text(stars_deal_text, reply_markup=stars_deal_reply_markup)
+        except TelegramError as e:
+            logger.error(f"Failed to edit stars deal message: {e}")
+            await query.message.reply_text(stars_deal_text, reply_markup=stars_deal_reply_markup)
+    elif query.data == "change_currency":
+        logger.info(f"User @{username} (ID: {user_id}) pressed change currency")
+        currency_text = TEXTS[language]["change_currency"]
+        currency_keyboard = [
+            [InlineKeyboardButton(TEXTS[language]["currency_rub"], callback_data="currency_rub")],
+            [InlineKeyboardButton(TEXTS[language]["currency_uah"], callback_data="currency_uah")],
+            [InlineKeyboardButton(TEXTS[language]["currency_kzt"], callback_data="currency_kzt")],
+            [InlineKeyboardButton(TEXTS[language]["currency_byn"], callback_data="currency_byn")],
+            [InlineKeyboardButton(TEXTS[language]["currency_usd"], callback_data="currency_usd")],
+            [InlineKeyboardButton(TEXTS[language]["currency_kgs"], callback_data="currency_kgs")],
+            [InlineKeyboardButton(TEXTS[language]["currency_azn"], callback_data="currency_azn")],
+            [InlineKeyboardButton(TEXTS[language]["currency_ton"], callback_data="currency_ton")],
+            [InlineKeyboardButton(TEXTS[language]["currency_stars"], callback_data="currency_stars")],
+            [InlineKeyboardButton(TEXTS[language]["button_back_to_menu"], callback_data="back_to_menu")]
+        ]
+        currency_reply_markup = InlineKeyboardMarkup(currency_keyboard)
+        try:
+            await query.message.edit_text(currency_text, reply_markup=currency_reply_markup)
+        except TelegramError as e:
+            logger.error(f"Failed to edit currency message: {e}")
+            await query.message.reply_text(currency_text, reply_markup=currency_reply_markup)
+    elif query.data in ["currency_rub", "currency_uah", "currency_kzt", "currency_byn", "currency_usd", "currency_kgs", "currency_azn", "currency_ton", "currency_stars"]:
+        selected_currency = query.data.replace("currency_", "")
+        user_data[user_id]["currency"] = selected_currency
+        save_user_data(user_data)
+        language = user_data[user_id].get("language", "ru")
+        if context.user_data.get('awaiting_amount') == "ton_deal":
+            ton_deal_text = TEXTS[language]["ton_deal"].format(currency_amount=selected_currency)
+            ton_deal_keyboard = [
+                [InlineKeyboardButton(TEXTS[language]["button_change_currency"], callback_data="change_currency")],
+                [InlineKeyboardButton(TEXTS[language]["button_back_to_menu"], callback_data="back_to_menu")]
+            ]
+            ton_deal_reply_markup = InlineKeyboardMarkup(ton_deal_keyboard)
+            try:
+                await query.message.edit_text(ton_deal_text, reply_markup=ton_deal_reply_markup)
+            except TelegramError as e:
+                logger.error(f"Failed to edit ton deal currency message: {e}")
+                await query.message.reply_text(ton_deal_text, reply_markup=ton_deal_reply_markup)
+        elif context.user_data.get('awaiting_amount') == "stars_deal":
+            stars_deal_text = TEXTS[language]["stars_deal"].format(currency_amount=selected_currency)
+            stars_deal_keyboard = [
+                [InlineKeyboardButton(TEXTS[language]["button_change_currency"], callback_data="change_currency")],
+                [InlineKeyboardButton(TEXTS[language]["button_back_to_menu"], callback_data="back_to_menu")]
+            ]
+            stars_deal_reply_markup = InlineKeyboardMarkup(stars_deal_keyboard)
+            try:
+                await query.message.edit_text(stars_deal_text, reply_markup=stars_deal_reply_markup)
+            except TelegramError as e:
+                logger.error(f"Failed to edit stars deal currency message: {e}")
+                await query.message.reply_text(stars_deal_text, reply_markup=stars_deal_reply_markup)
+        else:
+            card_deal_text = TEXTS[language]["card_deal"].format(currency_amount=selected_currency)
+            card_deal_keyboard = [
+                [InlineKeyboardButton(TEXTS[language]["button_change_currency"], callback_data="change_currency")],
+                [InlineKeyboardButton(TEXTS[language]["button_back_to_menu"], callback_data="back_to_menu")]
+            ]
+            card_deal_reply_markup = InlineKeyboardMarkup(card_deal_keyboard)
+            try:
+                await query.message.edit_text(card_deal_text, reply_markup=card_deal_reply_markup)
+            except TelegramError as e:
+                logger.error(f"Failed to edit card deal currency message: {e}")
+                await query.message.reply_text(card_deal_text, reply_markup=card_deal_reply_markup)
+    elif query.data == "language":
+        logger.info(f"User @{username} (ID: {user_id}) pressed change language")
+        language_text = TEXTS[language]["change_language"]
+        language_keyboard = [
+            [InlineKeyboardButton(TEXTS[language]["button_russian"], callback_data="lang_ru")],
+            [InlineKeyboardButton(TEXTS[language]["button_english"], callback_data="lang_en")],
+            [InlineKeyboardButton(TEXTS[language]["button_back_to_menu"], callback_data="back_to_menu")]
+        ]
+        language_reply_markup = InlineKeyboardMarkup(language_keyboard)
+        try:
+            await query.message.edit_text(language_text, reply_markup=language_reply_markup)
+        except TelegramError as e:
+            logger.error(f"Failed to edit language message: {e}")
+            await query.message.reply_text(language_text, reply_markup=language_reply_markup)
+    elif query.data == "lang_ru":
+        logger.info(f"User @{username} (ID: {user_id}) switched to Russian")
+        user_data[user_id]["language"] = "ru"
+        user_data[user_id]["ton_wallet"] = "Не указан" if user_data[user_id].get("ton_wallet") == "Not specified" else user_data[user_id].get("ton_wallet", "Не указан")
+        user_data[user_id]["card"] = "Не указаны" if user_data[user_id].get("card") == "Not specified" else user_data[user_id].get("card", "Не указаны")
+        save_user_data(user_data)
+        await send_main_menu(update, context, query)
+    elif query.data == "lang_en":
+        logger.info(f"User @{username} (ID: {user_id}) switched to English")
+        user_data[user_id]["language"] = "en"
+        user_data[user_id]["ton_wallet"] = "Not specified" if user_data[user_id].get("ton_wallet") == "Не указан" else user_data[user_id].get("ton_wallet", "Not specified")
+        user_data[user_id]["card"] = "Not specified" if user_data[user_id].get("card") == "Не указаны" else user_data[user_id].get("card", "Not specified")
+        save_user_data(user_data)
+        await send_main_menu(update, context, query)
+    elif query.data == "referral":
+        logger.info(f"User @{username} (ID: {user_id}) requested referral")
+        referral_text = TEXTS[language]["referral_info"].format(referral_link=user_data[user_id].get("referral_link", generate_referral_link(user_id)))
+        referral_keyboard = [[InlineKeyboardButton(TEXTS[language]["button_back_to_menu"], callback_data="back_to_menu")]]
+        referral_reply_markup = InlineKeyboardMarkup(referral_keyboard)
+        try:
+            await query.message.edit_text(referral_text, reply_markup=referral_reply_markup)
+        except TelegramError as e:
+            logger.error(f"Failed to edit referral message: {e}")
+            await query.message.reply_text(referral_text, reply_markup=referral_reply_markup)
+    elif query.data == "back_to_menu":
+        logger.info(f"User @{username} (ID: {user_id}) returned to menu")
+        context.user_data.clear()
+        await send_main_menu(update, context, query)
+    elif query.data == "confirm_payment" and user_id in ADMIN_IDS:
+        logger.info(f"Admin @{username} (ID: {user_id}) confirmed payment")
+        deal_id = context.user_data.get('current_deal_id')
+        if deal_id and deal_id in deals:
+            deal = deals[deal_id]
+            deals[deal_id]['status'] = "payment_confirmed"
+            deals[deal_id]['buyer_id'] = user_id
+            seller_id = deal['seller_id']
+            buyer_username = username
+            seller_username = user_data[seller_id].get('username', f"user{seller_id}")
+            user_data[seller_id]['successful_deals'] = user_data[seller_id].get('successful_deals', 0) + 1
+            save_deals(deals)
+            save_user_data(user_data)
+            log_message = f"Payment confirmed for Deal #{deal_id}\nBuyer: @{buyer_username}\nSeller: @{seller_username}"
+            try:
+                await context.bot.send_message(chat_id=LOG_CHAT_ID, text=log_message)
+            except TelegramError as e:
+                logger.error(f"Failed to send log to channel {LOG_CHAT_ID}: {e}")
+            buyer_text = TEXTS[language]["deal_confirmed_buyer"].format(
+                deal_id=deal_id, seller_username=seller_username, description=deal['description'],
+                amount=deal['amount'], currency=deal['currency']
+            )
+            try:
+                await query.message.edit_text(buyer_text)
+            except TelegramError as e:
+                logger.error(f"Failed to edit buyer confirmation message: {e}")
+                await query.message.reply_text(buyer_text)
+            seller_text = TEXTS[language]["deal_confirmed_seller"].format(
+                deal_id=deal_id, buyer_username=buyer_username, description=deal['description'],
+                amount=deal['amount'], currency=deal['currency']
+            )
+            seller_keyboard = [
+                [InlineKeyboardButton(TEXTS[language]["button_sent_goods"], callback_data=f"sent_goods_{deal_id}")],
+                [InlineKeyboardButton(TEXTS[language]["button_support"], callback_data="support")]
+            ]
+            seller_reply_markup = InlineKeyboardMarkup(seller_keyboard)
+            await context.bot.send_message(chat_id=seller_id, text=seller_text, reply_markup=seller_reply_markup)
+    elif query.data == "loading":
+        await query.answer("Only for admins.")
+    elif query.data.startswith("sent_goods_"):
+        logger.info(f"User @{username} (ID: {user_id}) confirmed goods sent")
+        deal_id = query.data.replace("sent_goods_", "")
+        if deal_id in deals and deals[deal_id].get('status') == "payment_confirmed":
+            deal = deals[deal_id]
+            deals[deal_id]['status'] = "goods_sent"
+            buyer_id = deal['buyer_id']
+            seller_id = deal['seller_id']
+            seller_username = username
+            buyer_username = user_data[buyer_id].get('username', f"user{buyer_id}")
+            save_deals(deals)
+            log_message = f"Goods sent for Deal #{deal_id}\nSeller: @{seller_username}\nBuyer: @{buyer_username}"
+            try:
+                await context.bot.send_message(chat_id=LOG_CHAT_ID, text=log_message)
+            except TelegramError as e:
+                logger.error(f"Failed to send log to channel {LOG_CHAT_ID}: {e}")
+            buyer_text = TEXTS[language]["deal_goods_sent_buyer"].format(deal_id=deal_id)
+            buyer_keyboard = [
+                [
+                    InlineKeyboardButton(TEXTS[language]["button_confirm_receipt"], callback_data=f"confirm_receipt_{deal_id}"),
+                    InlineKeyboardButton(TEXTS[language]["button_sos_support"], callback_data="support")
+                ]
+            ]
+            buyer_reply_markup = InlineKeyboardMarkup(buyer_keyboard)
+            await context.bot.send_message(chat_id=buyer_id, text=buyer_text, reply_markup=buyer_reply_markup)
+            seller_text = f"Confirmed sending for deal #{deal_id}."
+            try:
+                await query.message.edit_text(seller_text)
+            except TelegramError as e:
+                logger.error(f"Failed to edit goods sent message: {e}")
+                await query.message.reply_text(seller_text)
+    elif query.data.startswith("confirm_receipt_"):
+        logger.info(f"User @{username} (ID: {user_id}) confirmed receipt")
+        deal_id = query.data.replace("confirm_receipt_", "")
+        if deal_id in deals and deals[deal_id].get('status') == "goods_sent":
+            deal = deals[deal_id]
+            deals[deal_id]['status'] = "completed"
+            buyer_id = deal['buyer_id']
+            seller_id = deal['seller_id']
+            seller_username = user_data[seller_id].get('username', f"user{seller_id}")
+            buyer_username = username
+            save_deals(deals)
+            current_time = datetime.now().strftime("%H:%M")
+            log_message = f"Deal #{deal_id} completed\nBuyer: @{buyer_username}\nSeller: @{seller_username}"
+            try:
+                await context.bot.send_message(chat_id=LOG_CHAT_ID, text=log_message)
+            except TelegramError as e:
+                logger.error(f"Failed to send log to channel {LOG_CHAT_ID}: {e}")
+            buyer_text = TEXTS[language]["deal_completed"].format(
+                deal_id=deal_id, buyer_username=buyer_username, seller_username=seller_username, time=current_time
+            )
+            await context.bot.send_message(chat_id=buyer_id, text=buyer_text)
+            seller_text = TEXTS[language]["deal_completed"].format(
+                deal_id=deal_id, buyer_username=buyer_username, seller_username=seller_username, time=current_time
+            )
+            await context.bot.send_message(chat_id=seller_id, text=seller_text)
+            context.user_data.pop('current_deal_id', None)
+    elif query.data == "exit_deal":
+        logger.info(f"User @{username} (ID: {user_id}) exited deal")
+        context.user_data.pop('current_deal_id', None)
+        try:
+            await query.message.edit_text(TEXTS[language]["select_action"])
+        except TelegramError as e:
+            logger.error(f"Failed to edit exit deal message: {e}")
+            await query.message.reply_text(TEXTS[language]["select_action"])
+    elif query.data in ["support", "support_text", "sos_support"]:
+        logger.info(f"User @{username} (ID: {user_id}) requested support")
+        support_text = TEXTS[language]["support_request"]
+        context.user_data['awaiting_support'] = user_id
+        try:
+            await query.message.edit_text(support_text)
+        except TelegramError as e:
+            logger.error(f"Failed to edit support message: {e}")
+            await query.message.reply_text(support_text)
+    elif query.data.startswith("reply_support_"):
+        logger.info(f"User @{username} (ID: {user_id}) pressed reply support")
+        user_id_to_reply = query.data.replace("reply_support_", "")
+        if user_id in ADMIN_IDS and user_id_to_reply:
+            context.user_data['awaiting_reply'] = user_id_to_reply
+            try:
+                await query.message.edit_text("Enter reply:")
+            except TelegramError as e:
+                logger.error(f"Failed to edit reply support message: {e}")
+                await query.message.reply_text("Enter reply:")
+    elif query.data.startswith("support_answered_"):
+        support_id = query.data.replace("support_answered_", "")
+        if user_id in ADMIN_IDS:
+            try:
+                await query.message.edit_text(f"Reply to {support_id} already sent.")
+            except TelegramError as e:
+                logger.error(f"Failed to edit support answered message: {e}")
+                await query.message.reply_text(f"Reply to {support_id} already sent.")
+    elif query.data.startswith("like_"):
+        target_id = query.data.replace("like_", "")
+        if target_id in user_data and target_id != user_id:
+            user_data[target_id]["likes"] = user_data[target_id].get("likes", 0) + 1
+            save_user_data(user_data)
+            try:
+                await query.message.edit_text(TEXTS[language]["user_profile"].format(
+                    username=user_data[target_id]["username"], user_id=target_id,
+                    successful_deals=user_data[target_id].get("successful_deals", 0),
+                    likes=user_data[target_id].get("likes", 0),
+                    dislikes=user_data[target_id].get("dislikes", 0)
+                ), reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton(TEXTS[language]["button_like"], callback_data=f"like_{target_id}")],
+                    [InlineKeyboardButton(TEXTS[language]["button_dislike"], callback_data=f"dislike_{target_id}")]
+                ]))
+            except TelegramError as e:
+                logger.error(f"Failed to edit like message: {e}")
+                await query.message.reply_text(TEXTS[language]["user_profile"].format(
+                    username=user_data[target_id]["username"], user_id=target_id,
+                    successful_deals=user_data[target_id].get("successful_deals", 0),
+                    likes=user_data[target_id].get("likes", 0),
+                    dislikes=user_data[target_id].get("dislikes", 0)
+                ), reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton(TEXTS[language]["button_like"], callback_data=f"like_{target_id}")],
+                    [InlineKeyboardButton(TEXTS[language]["button_dislike"], callback_data=f"dislike_{target_id}")]
+                ]))
+    elif query.data.startswith("dislike_"):
+        target_id = query.data.replace("dislike_", "")
+        if target_id in user_data and target_id != user_id:
+            user_data[target_id]["dislikes"] = user_data[target_id].get("dislikes", 0) + 1
+            save_user_data(user_data)
+            try:
+                await query.message.edit_text(TEXTS[language]["user_profile"].format(
+                    username=user_data[target_id]["username"], user_id=target_id,
+                    successful_deals=user_data[target_id].get("successful_deals", 0),
+                    likes=user_data[target_id].get("likes", 0),
+                    dislikes=user_data[target_id].get("dislikes", 0)
+                ), reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton(TEXTS[language]["button_like"], callback_data=f"like_{target_id}")],
+                    [InlineKeyboardButton(TEXTS[language]["button_dislike"], callback_data=f"dislike_{target_id}")]
+                ]))
+            except TelegramError as e:
+                logger.error(f"Failed to edit dislike message: {e}")
+                await query.message.reply_text(TEXTS[language]["user_profile"].format(
+                    username=user_data[target_id]["username"], user_id=target_id,
+                    successful_deals=user_data[target_id].get("successful_deals", 0),
+                    likes=user_data[target_id].get("likes", 0),
+                    dislikes=user_data[target_id].get("dislikes", 0)
+                ), reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton(TEXTS[language]["button_like"], callback_data=f"like_{target_id}")],
+                    [InlineKeyboardButton(TEXTS[language]["button_dislike"], callback_data=f"dislike_{target_id}")]
+                ]))
+    elif query.data == "add_admin" and user_id in ADMIN_IDS:
+        try:
+            await query.message.edit_text("Enter new admin ID:")
+        except TelegramError as e:
+            logger.error(f"Failed to edit add admin message: {e}")
+            await query.message.reply_text("Enter new admin ID:")
+        context.user_data['awaiting'] = "add_admin"
+    elif query.data == "remove_admin" and user_id in ADMIN_IDS:
+        try:
+            await query.message.edit_text("Enter admin ID to remove:")
+        except TelegramError as e:
+            logger.error(f"Failed to edit remove admin message: {e}")
+            await query.message.reply_text("Enter admin ID to remove:")
+        context.user_data['awaiting'] = "remove_admin"
+    elif query.data == "block" and user_id in ADMIN_IDS:
+        try:
+            await query.message.edit_text("Enter ID to block:")
+        except TelegramError as e:
+            logger.error(f"Failed to edit block message: {e}")
+            await query.message.reply_text("Enter ID to block:")
+        context.user_data['awaiting'] = "block"
+    elif query.data == "unblock" and user_id in ADMIN_IDS:
+        try:
+            await query.message.edit_text("Enter ID to unblock:")
+        except TelegramError as e:
+            logger.error(f"Failed to edit unblock message: {e}")
+            await query.message.reply_text("Enter ID to unblock:")
+        context.user_data['awaiting'] = "unblock"
+    elif query.data == "view_users" and user_id in ADMIN_IDS:
+        users_text = TEXTS[language]["view_users"]
+        for uid, data in user_data.items():
+            users_text += f"ID: {uid}, Username: {data.get('username', 'N/A')}, Deals: {data.get('successful_deals', 0)}, Admin: {('Yes' if uid in ADMIN_IDS else 'No')}, Blocked: {('Yes' if uid in BANNED_IDS else 'No')}\n"
+        try:
+            await query.message.edit_text(users_text)
+        except TelegramError as e:
+            logger.error(f"Failed to edit view users message: {e}")
+            await query.message.reply_text(users_text)
+    elif query.data == "confirm_payments" and user_id in ADMIN_IDS:
+        pending_deals = {k: v for k, v in deals.items() if v.get('status') == "created"}
+        if not pending_deals:
+            try:
+                await query.message.edit_text("No deals to confirm.")
+            except TelegramError as e:
+                logger.error(f"Failed to edit no pending deals message: {e}")
+                await query.message.reply_text("No deals to confirm.")
+            return
+        keyboard = []
+        for deal_id in pending_deals:
+            keyboard.append([InlineKeyboardButton(f"Confirm #{deal_id}", callback_data=f"confirm_{deal_id}")])
+        keyboard.append([InlineKeyboardButton(TEXTS[language]["button_back_to_menu"], callback_data="back_to_menu")])
+        reply_markup = InlineKeyboardMarkup(keyboard)
+        try:
+            await query.message.edit_text("Select deal to confirm:", reply_markup=reply_markup)
+        except TelegramError as e:
+            logger.error(f"Failed to edit confirm payments message: {e}")
+            await query.message.reply_text("Select deal to confirm:", reply_markup=reply_markup)
+    elif query.data.startswith("confirm_") and user_id in ADMIN_IDS:
+        deal_id = query.data.replace("confirm_", "")
+        if deal_id in deals and deals[deal_id].get('status') == "created":
+            deal = deals[deal_id]
+            deals[deal_id]['status'] = "payment_confirmed"
+            deals[deal_id]['buyer_id'] = user_id
+            seller_id = deal['seller_id']
+            buyer_username = username
+            seller_username = user_data[seller_id].get('username', f"user{seller_id}")
+            user_data[seller_id]['successful_deals'] = user_data[seller_id].get('successful_deals', 0) + 1
+            save_deals(deals)
+            save_user_data(user_data)
+            log_message = f"Payment confirmed for Deal #{deal_id}\nBuyer: @{buyer_username}\nSeller: @{seller_username}"
+            try:
+                await context.bot.send_message(chat_id=LOG_CHAT_ID, text=log_message)
+            except TelegramError as e:
+                logger.error(f"Failed to send log to channel {LOG_CHAT_ID}: {e}")
+            buyer_text = TEXTS[language]["deal_confirmed_buyer"].format(
+                deal_id=deal_id, seller_username=seller_username, description=deal['description'],
+                amount=deal['amount'], currency=deal['currency']
+            )
+            try:
+                await query.message.edit_text(buyer_text)
+            except TelegramError as e:
+                logger.error(f"Failed to edit buyer confirmation message: {e}")
+                await query.message.reply_text(buyer_text)
+            seller_text = TEXTS[language]["deal_confirmed_seller"].format(
+                deal_id=deal_id, buyer_username=buyer_username, description=deal['description'],
+                amount=deal['amount'], currency=deal['currency']
+            )
+            seller_keyboard = [
+                [InlineKeyboardButton(TEXTS[language]["button_sent_goods"], callback_data=f"sent_goods_{deal_id}")],
+                [InlineKeyboardButton(TEXTS[language]["button_support"], callback_data="support")]
+            ]
+            seller_reply_markup = InlineKeyboardMarkup(seller_keyboard)
+            await context.bot.send_message(chat_id=seller_id, text=seller_text, reply_markup=seller_reply_markup)
+
+async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user_id = str(update.effective_user.id)
+    if user_id in BANNED_IDS:
+        return
+    username = update.effective_user.username or f"user{user_id}"
+    user_data = load_user_data()
+    deals = load_deals()
+    if user_id not in user_data:
+        user_data[user_id] = {
+            "ton_wallet": "Не указан",
+            "card": "Не указаны",
+            "language": "ru",
+            "currency": "TON",
+            "successful_deals": 0,
+            "username": username,
+            "likes": 0,
+            "dislikes": 0,
+            "referral_link": generate_referral_link(user_id)
+        }
+    language = user_data[user_id].get("language", "ru")
+
+    if 'awaiting_amount' in context.user_data:
+        user_input = update.message.text
+        logger.info(f"User @{username} (ID: {user_id}) entered deal amount: {user_input}")
+        if validate_amount(user_input):
+            amount = float(user_input)
+            currency = user_data[user_id].get("currency", "TON")
+            if context.user_data['awaiting_amount'] == "stars_deal":
+                payment_method = "stars"
+                deal_amount_confirmed_text = TEXTS[language]["deal_amount_confirmed_stars"].format(amount=amount, currency=currency)
+            else:
+                payment_method = "ton" if context.user_data['awaiting_amount'] == "ton_deal" else "card"
+                deal_amount_confirmed_text = TEXTS[language][f"deal_amount_confirmed{'_ton' if payment_method == 'ton' else ''}"].format(amount=amount, currency=currency)
+            deal_amount_confirmed_keyboard = [
+                [InlineKeyboardButton(TEXTS[language]["button_change_currency"], callback_data="change_currency")],
+                [InlineKeyboardButton(TEXTS[language]["button_back_to_menu"], callback_data="back_to_menu")]
+            ]
+            deal_amount_confirmed_reply_markup = InlineKeyboardMarkup(deal_amount_confirmed_keyboard)
+            context.user_data['awaiting_description'] = {"amount": amount, "currency": currency, "payment_method": payment_method}
+            context.user_data.pop('awaiting_amount', None)
+            await update.message.reply_text(deal_amount_confirmed_text, reply_markup=deal_amount_confirmed_reply_markup)
+        else:
+            currency = user_data[user_id].get("currency", "TON")
+            await update.message.reply_text(f"Invalid amount. Enter a number > 0, e.g., 100.5 {currency}.")
+        return
+    elif 'awaiting_description' in context.user_data:
+        description = update.message.text
+        logger.info(f"User @{username} (ID: {user_id}) entered deal description: {description}")
+        deal_data = context.user_data['awaiting_description']
+        amount = deal_data["amount"]
+        currency = deal_data["currency"]
+        payment_method = deal_data["payment_method"]
+        deal_id = generate_deal_id()
+        deal_link = f"https://t.me/FrozenGiftBot?start=deal-{deal_id}"
+        deals[deal_id] = {
+            "seller_id": user_id,
+            "amount": amount,
+            "currency": currency,
+            "description": description,
+            "payment_method": payment_method,
+            "status": "created",
+            "deal_link": deal_link,
+            "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        }
+        save_deals(deals)
+        context.user_data.pop('awaiting_description', None)
+        deal_created_text = TEXTS[language]["deal_created"].format(
+            amount=amount, currency=currency, description=description, deal_id=deal_id, deal_link=deal_link
+        )
+        deal_created_keyboard = [
+            [InlineKeyboardButton(TEXTS[language]["button_back_to_menu"], callback_data="back_to_menu")]
+        ]
+        deal_created_reply_markup = InlineKeyboardMarkup(deal_created_keyboard)
+        log_message = (
+            f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] Deal created #{deal_id}\n"
+            f"- Seller: @{username} (ID: {user_id})\n"
+            f"- Amount: {amount} {currency}\n"
+            f"- Description: {description}\n"
+            f"- Payment Method: {payment_method}\n"
+            f"- Bot: @FrozenGiftBot"
+        )
+        try:
+            await context.bot.send_message(chat_id=LOG_CHAT_ID, text=log_message)
+        except TelegramError as e:
+            logger.error(f"Failed to send log to channel {LOG_CHAT_ID}: {e}")
+        try:
+            await update.message.reply_text(deal_created_text, reply_markup=deal_created_reply_markup)
+        except TelegramError as e:
+            logger.error(f"Failed to send deal created message: {e}")
+            await update.message.reply_text(deal_created_text, reply_markup=deal_created_reply_markup)
+    elif 'awaiting' in context.user_data:
+        user_input = update.message.text
+        if context.user_data['awaiting'] == "ton_wallet":
+            logger.info(f"User @{username} (ID: {user_id}) entered TON wallet: {user_input}")
+            if validate_ton_wallet(user_input):
+                user_data[user_id]["ton_wallet"] = user_input
+                save_user_data(user_data)
+                ton_saved_text = TEXTS[language]["ton_saved"].format(ton_wallet=user_input)
+                ton_saved_keyboard = [
+                    [InlineKeyboardButton(TEXTS[language]["button_back_to_menu"], callback_data="back_to_menu")]
+                ]
+                ton_saved_reply_markup = InlineKeyboardMarkup(ton_saved_keyboard)
+                context.user_data.pop('awaiting', None)
+                try:
+                    await update.message.reply_text(ton_saved_text, reply_markup=ton_saved_reply_markup)
+                except TelegramError as e:
+                    logger.error(f"Failed to send TON saved message: {e}")
+                    await update.message.reply_text(ton_saved_text, reply_markup=ton_saved_reply_markup)
+            else:
+                await update.message.reply_text(TEXTS[language]["ton_invalid"])
+        elif context.user_data['awaiting'] == "card":
+            logger.info(f"User @{username} (ID: {user_id}) entered card: {user_input}")
+            if validate_card_number(user_input):
+                user_data[user_id]["card"] = user_input
+                save_user_data(user_data)
+                card_saved_text = TEXTS[language]["card_saved"].format(card=user_input)
+                card_saved_keyboard = [
+                    [InlineKeyboardButton(TEXTS[language]["button_back_to_menu"], callback_data="back_to_menu")]
+                ]
+                card_saved_reply_markup = InlineKeyboardMarkup(card_saved_keyboard)
+                context.user_data.pop('awaiting', None)
+                try:
+                    await update.message.reply_text(card_saved_text, reply_markup=card_saved_reply_markup)
+                except TelegramError as e:
+                    logger.error(f"Failed to send card saved message: {e}")
+                    await update.message.reply_text(card_saved_text, reply_markup=card_saved_reply_markup)
+            else:
+                await update.message.reply_text(TEXTS[language]["card_invalid"])
+        elif context.user_data['awaiting'] == "add_admin" and user_id in ADMIN_IDS:
+            logger.info(f"Admin @{username} (ID: {user_id}) adding admin: {user_input}")
+            if user_input.isdigit() and user_input not in ADMIN_IDS:
+                ADMIN_IDS.add(user_input)
+                save_admin_ids(ADMIN_IDS)
+                await update.message.reply_text(TEXTS[language]["add_admin_success"].format(user_id=user_input))
+            else:
+                await update.message.reply_text(TEXTS[language]["add_admin_error"])
+            context.user_data.pop('awaiting', None)
+        elif context.user_data['awaiting'] == "remove_admin" and user_id in ADMIN_IDS:
+            logger.info(f"Admin @{username} (ID: {user_id}) removing admin: {user_input}")
+            if user_input.isdigit() and user_input in ADMIN_IDS:
+                ADMIN_IDS.remove(user_input)
+                save_admin_ids(ADMIN_IDS)
+                await update.message.reply_text(TEXTS[language]["remove_admin_success"].format(user_id=user_input))
+            else:
+                await update.message.reply_text(TEXTS[language]["remove_admin_error"])
+            context.user_data.pop('awaiting', None)
+        elif context.user_data['awaiting'] == "block" and user_id in ADMIN_IDS:
+            logger.info(f"Admin @{username} (ID: {user_id}) blocking user: {user_input}")
+            if user_input.isdigit() and user_input not in BANNED_IDS:
+                BANNED_IDS.add(user_input)
+                save_banned_ids(BANNED_IDS)
+                await update.message.reply_text(TEXTS[language]["block_success"].format(user_id=user_input))
+            else:
+                await update.message.reply_text(TEXTS[language]["block_error"])
+            context.user_data.pop('awaiting', None)
+        elif context.user_data['awaiting'] == "unblock" and user_id in ADMIN_IDS:
+            logger.info(f"Admin @{username} (ID: {user_id}) unblocking user: {user_input}")
+            if user_input.isdigit() and user_input in BANNED_IDS:
+                BANNED_IDS.remove(user_input)
+                save_banned_ids(BANNED_IDS)
+                await update.message.reply_text(TEXTS[language]["unblock_success"].format(user_id=user_input))
+            else:
+                await update.message.reply_text(TEXTS[language]["unblock_error"])
+            context.user_data.pop('awaiting', None)
+    elif 'awaiting_support' in context.user_data:
+        description = update.message.text
+        logger.info(f"User @{username} (ID: {user_id}) submitted support request: {description}")
+        context.user_data['support_description'] = description
+        support_text = TEXTS[language]["support_request"]
+        support_keyboard = [
+            [InlineKeyboardButton(TEXTS[language]["button_back_to_menu"], callback_data="back_to_menu")]
+        ]
+        support_reply_markup = InlineKeyboardMarkup(support_keyboard)
+        support_id = f"{user_id}_{int(datetime.now().timestamp())}"
+        for admin_id in ADMIN_IDS:
+            support_message = TEXTS[language]["new_support_message"].format(
+                username=username, user_id=user_id, description=description
+            )
+            try:
+                await context.bot.send_message(chat_id=admin_id, text=support_message)
+            except TelegramError as e:
+                logger.error(f"Failed to send support message to admin {admin_id}: {e}")
+        context.user_data.pop('awaiting_support', None)
+        try:
+            await update.message.reply_text(support_text, reply_markup=support_reply_markup)
+        except TelegramError as e:
+            logger.error(f"Failed to send support confirmation message: {e}")
+            await update.message.reply_text(support_text, reply_markup=support_reply_markup)
+    elif 'awaiting_reply' in context.user_data and user_id in ADMIN_IDS:
+        reply_text = update.message.text
+        user_id_to_reply = context.user_data['awaiting_reply']
+        logger.info(f"Admin @{username} (ID: {user_id}) replying to {user_id_to_reply}: {reply_text}")
+        try:
+            await context.bot.send_message(chat_id=user_id_to_reply, text=reply_text)
+            await update.message.reply_text(TEXTS[language]["support_reply"].format(user_id=user_id_to_reply))
+        except TelegramError as e:
+            logger.error(f"Failed to send reply to {user_id_to_reply}: {e}")
+
+def main() -> None:
+    application = Application.builder().token(TOKEN).build()
+    application.add_handler(CommandHandler("start", start))
+    application.add_handler(CommandHandler("admin", admin))
+    application.add_handler(CallbackQueryHandler(button))
+    application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
+
+    # Запуск бота
+    application.run_polling(allowed_updates=Update.ALL_TYPES)
